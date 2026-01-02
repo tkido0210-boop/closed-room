@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>テキスト脱出ゲーム：密室の謎</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons (UMD版に変更して安定性を向上) -->
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <style>
+        body {
+            background-color: #1a1a1a;
+            color: #e5e5e5;
+            font-family: 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+            overscroll-behavior: none;
+        }
+        /* メッセージ表示エリアのスクロールバーカスタマイズ */
+        .message-log::-webkit-scrollbar {
+            width: 8px;
+        }
+        .message-log::-webkit-scrollbar-track {
+            background: #2a2a2a;
+        }
+        .message-log::-webkit-scrollbar-thumb {
+            background: #555;
+            border-radius: 4px;
+        }
+        
+        /* 選択肢ボタンのアニメーション */
+        .choice-btn {
+            transition: all 0.2s ease;
+            touch-action: manipulation;
+        }
+        .choice-btn:active {
+            transform: scale(0.98);
+            background-color: #4b5563;
+        }
+
+        /* フェードインアニメーション */
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.5s ease-out forwards;
+        }
+    </style>
+</head>
+<body>
+
+<div class="max-w-md mx-auto h-screen flex flex-col bg-gray-900 shadow-2xl relative overflow-hidden">
+    
+    <!-- ヘッダー -->
+    <header class="bg-gray-800 p-4 border-b border-gray-700 flex justify-between items-center z-10">
+        <h1 class="text-xl font-bold text-gray-100 tracking-wider">密室の謎</h1>
+        <button id="reset-btn" class="text-xs text-gray-400 hover:text-white border border-gray-600 px-2 py-1 rounded">
+            最初から
+        </button>
+    </header>
+
+    <!-- メインビジュアル（テキストベースなので状況説明やアイコン） -->
+    <div id="scene-visual" class="h-48 bg-gray-950 flex items-center justify-center border-b border-gray-800 relative transition-colors duration-500">
+        <!-- ここにシーンごとのアイコンや雰囲気を表示 -->
+        <i data-lucide="door-closed" class="w-24 h-24 text-gray-700 opacity-50 absolute transition-all duration-500" id="visual-icon"></i>
+        <div id="visual-text" class="text-gray-500 text-sm font-mono z-10 bg-black/50 px-3 py-1 rounded">ROOM 101</div>
+    </div>
+
+    <!-- メッセージログエリア -->
+    <div id="message-area" class="flex-1 p-4 overflow-y-auto message-log bg-gray-900 space-y-3">
+        <!-- メッセージがここに動的に追加される -->
+        <div class="text-gray-300 leading-relaxed animate-fade-in">
+            目が覚めると、見知らぬ薄暗い部屋にいた。<br>
+            重厚な鉄の扉は固く閉ざされている。
+        </div>
+    </div>
+
+    <!-- インベントリ（所持品） -->
+    <div class="bg-gray-800 border-t border-gray-700 p-2">
+        <div class="text-xs text-gray-400 mb-1 flex justify-between items-center">
+            <span>所持品</span>
+            <span id="item-message" class="text-yellow-500 italic"></span>
+        </div>
+        <div id="inventory-list" class="flex gap-2 overflow-x-auto min-h-[40px] items-center">
+            <span class="text-gray-600 text-sm italic ml-2">なし</span>
+        </div>
+    </div>
+
+    <!-- アクションボタンエリア -->
+    <div id="action-area" class="bg-gray-800 p-4 grid grid-cols-2 gap-3 border-t border-gray-700 pb-8">
+        <!-- ボタンはJSで生成 -->
+    </div>
+
+</div>
+
+<script>
+    // --- ゲームデータと状態管理 ---
+
+    // 状態変数
+    const state = {
+        currentScene: 'start',
+        inventory: [],     // 持っているアイテムIDの配列
+        flags: {           // ゲーム進行フラグ
+            doorUnlocked: false,
+            posterRemoved: false,
+            safeOpened: false,
+            drawerUnlocked: false,
+            hasCombinedDriver: false, // ドライバーを組み立てたか
+        }
+    };
+
+    // アイテム定義
+    const items = {
+        'driver_handle': { name: 'ドライバーの柄', icon: 'hammer', description: 'プラスドライバーの持ち手部分だ。これだけでは使えない。' },
+        'driver_head': { name: 'ドライバーの先端', icon: 'pencil', description: '金属製の先端パーツ。柄がないと力が入れられない。' },
+        'driver': { name: 'ドライバー', icon: 'hammer', description: '柄と先端を組み合わせたプラスドライバー。' },
+        'paper_memo': { name: '謎のメモ', icon: 'sticky-note', description: '「真実は裏側に」と書かれている。' },
+        'safe_key': { name: '金の鍵', icon: 'key', description: '金庫に入っていた重厚な鍵。' },
+    };
+
+    // シーン定義
+    const scenes = {
+        'start': {
+            visual: 'bed-double',
+            text: "ここはどこだろう…。頭が痛い。\n部屋にはいくつかの家具と、頑丈そうな扉がある。",
+            choices: [
+                { text: "辺りを見回す", action: "goto:room_center" }
+            ]
+        },
+        'room_center': {
+            visual: 'scan-face',
+            text: "部屋の中央だ。どこを調べようか？",
+            choices: [
+                { text: "扉", action: "goto:door" },
+                { text: "机", action: "goto:desk" },
+                { text: "ベッド", action: "goto:bed" },
+                { text: "壁のポスター", action: "goto:poster" },
+                { text: "古びた金庫", action: "goto:safe" },
+            ]
+        },
+        'door': {
+            visual: 'door-closed',
+            text: "重厚な鉄の扉だ。鍵穴があるが、ピッキングはできそうにない。",
+            choices: [
+                { text: "開けてみる", action: "check_door" },
+                { text: "戻る", action: "goto:room_center" }
+            ]
+        },
+        'desk': {
+            visual: 'table-2',
+            text: "木製の古い机だ。引き出しがある。",
+            choices: [
+                { text: "引き出しを開ける", action: "check_drawer" },
+                { text: "机の上を見る", action: "check_desk_top" },
+                { text: "机の下を見る", action: "check_desk_under" },
+                { text: "戻る", action: "goto:room_center" }
+            ]
+        },
+        'bed': {
+            visual: 'bed-double',
+            text: "パイプベッドだ。マットレスは薄くて硬そうだ。",
+            choices: [
+                { text: "枕の下を調べる", action: "check_pillow" },
+                { text: "ベッドの下を覗く", action: "check_bed_under" },
+                { text: "戻る", action: "goto:room_center" }
+            ]
+        },
+        'poster': {
+            visual: 'image',
+            text: "古びた風景画のポスターが貼ってある。",
+            extraText: (s) => s.flags.posterRemoved ? "ポスターは剥がされている。壁に「7294」と落書きがある。" : "",
+            choices: [
+                { text: "よく見る", action: "examine_poster" },
+                { text: "剥がしてみる", action: "remove_poster" }, // 条件付き
+                { text: "戻る", action: "goto:room_center" }
+            ]
+        },
+        'safe': {
+            visual: 'box-select',
+            text: "隅に小さな電子金庫が置かれている。4桁の暗証番号が必要なようだ。",
+            extraText: (s) => s.flags.safeOpened ? "金庫は開いている。" : "",
+            choices: [
+                { text: "パスワード入力", action: "input_safe_code" }, // 開いてない時
+                { text: "中身を見る", action: "check_safe_content" }, // 開いた後
+                { text: "戻る", action: "goto:room_center" }
+            ]
+        },
+        'ending': {
+            visual: 'door-open',
+            text: "ガチャリと音がして、重い扉が開いた。\n外からの光が眩しい。\n\n脱出成功！",
+            choices: [
+                { text: "タイトルに戻る", action: "reset" }
+            ]
+        }
+    };
+
+    // --- システム関数 ---
+
+    // 安全にアイコンを更新する関数
+    function safeCreateIcons() {
+        if (typeof lucide !== 'undefined') {
+            lucide.createIcons();
+        } else {
+            // ライブラリがロードされていない場合、リトライするかエラーを無視
+            console.warn('Lucide library not loaded yet.');
+        }
+    }
+
+    // アイコン更新 (Lucide Icons)
+    function updateVisual(iconName) {
+        const iconEl = document.getElementById('visual-icon');
+        iconEl.setAttribute('data-lucide', iconName);
+        safeCreateIcons();
+    }
+
+    // メッセージ追加
+    function addMessage(text) {
+        const area = document.getElementById('message-area');
+        // 改行を<br>に変換
+        const htmlText = text.replace(/\n/g, '<br>');
+        
+        const msgDiv = document.createElement('div');
+        msgDiv.className = "text-gray-300 leading-relaxed border-l-2 border-gray-600 pl-3 py-1 mb-3 animate-fade-in";
+        msgDiv.innerHTML = htmlText;
+        
+        area.appendChild(msgDiv);
+        area.scrollTop = area.scrollHeight;
+    }
+
+    // アイテム入手
+    function getItem(itemId) {
+        if (!state.inventory.includes(itemId)) {
+            state.inventory.push(itemId);
+            addMessage(`<span class="text-yellow-400">【入手】${items[itemId].name} を手に入れた。</span>`);
+            updateInventory();
+            checkCombine(); // 入手時に合成チェック
+        }
+    }
+
+    // インベントリ更新
+    function updateInventory() {
+        const list = document.getElementById('inventory-list');
+        list.innerHTML = '';
+
+        if (state.inventory.length === 0) {
+            list.innerHTML = '<span class="text-gray-600 text-sm italic ml-2">なし</span>';
+            return;
+        }
+
+        state.inventory.forEach(id => {
+            const item = items[id];
+            const span = document.createElement('div');
+            span.className = "flex items-center bg-gray-700 px-3 py-1 rounded-full border border-gray-600 shrink-0 text-sm";
+            span.innerHTML = `<i data-lucide="${item.icon}" class="w-3 h-3 mr-2"></i>${item.name}`;
+            span.onclick = () => {
+                document.getElementById('item-message').innerText = item.description;
+                setTimeout(() => document.getElementById('item-message').innerText = '', 3000);
+            };
+            list.appendChild(span);
+        });
+        
+        // アイテム表示後にもアイコン描画更新
+        safeCreateIcons();
+    }
+
+    // アイテム合成チェック
+    function checkCombine() {
+        if (state.inventory.includes('driver_handle') && state.inventory.includes('driver_head') && !state.flags.hasCombinedDriver) {
+            // 合成イベント発生
+            setTimeout(() => {
+                addMessage(`<span class="text-cyan-400">「ドライバーの柄」と「先端」が組み合わさりそうだ…。</span>`);
+                addMessage(`<span class="text-yellow-400">【合成】「ドライバー」が完成した！</span>`);
+                
+                // アイテム置換
+                state.inventory = state.inventory.filter(id => id !== 'driver_handle' && id !== 'driver_head');
+                state.inventory.push('driver');
+                state.flags.hasCombinedDriver = true;
+                updateInventory();
+            }, 1000);
+        }
+    }
+
+    // シーン描画
+    function renderScene() {
+        const sceneData = scenes[state.currentScene];
+        
+        // ビジュアル更新
+        updateVisual(sceneData.visual);
+
+        // 基本テキスト表示（初回のみ、または毎回）
+        // 今回はログ形式なので、アクション実行時に結果としてメッセージを追加していくスタイルだが、
+        // 移動したときは状況説明を入れる。
+        let mainText = sceneData.text;
+        if (sceneData.extraText) {
+            mainText += "\n" + sceneData.extraText(state);
+        }
+        addMessage(mainText);
+
+        // 選択肢ボタン生成
+        const actionArea = document.getElementById('action-area');
+        actionArea.innerHTML = '';
+
+        // 条件分岐を含む選択肢のフィルタリング
+        const availableChoices = sceneData.choices.filter(choice => {
+            // ここで表示条件があれば判定する（今回はシンプルにするためロジック内で処理）
+            return true;
+        });
+
+        sceneData.choices.forEach(choice => {
+            // ボタン表示条件の判定（高度な制御が必要な場合）
+            if (state.currentScene === 'safe' && choice.action === 'input_safe_code' && state.flags.safeOpened) return; 
+            if (state.currentScene === 'safe' && choice.action === 'check_safe_content' && !state.flags.safeOpened) return; 
+
+            const btn = document.createElement('button');
+            btn.className = "choice-btn bg-gray-700 hover:bg-gray-600 text-white font-bold py-3 px-4 rounded border-b-4 border-gray-900 active:border-b-0 active:mt-1 text-sm md:text-base";
+            btn.innerText = choice.text;
+            btn.onclick = () => handleAction(choice.action);
+            actionArea.appendChild(btn);
+        });
+    }
+
+    // アクション処理
+    function handleAction(actionStr) {
+        // "goto:sceneId" の形式を処理
+        if (actionStr.startsWith('goto:')) {
+            const nextScene = actionStr.split(':')[1];
+            state.currentScene = nextScene;
+            // 画面クリアはせず、ログを積み上げるスタイル
+            // ただし、長くなりすぎるので古いログを消すのもあり。今回はそのまま。
+            // 区切り線を入れる
+            const area = document.getElementById('message-area');
+            const hr = document.createElement('hr');
+            hr.className = "border-gray-800 my-4";
+            area.appendChild(hr);
+            
+            renderScene();
+            return;
+        }
+
+        // 個別アクション処理
+        switch(actionStr) {
+            case 'reset':
+                location.reload();
+                break;
+
+            // --- Door Actions ---
+            case 'check_door':
+                if (state.inventory.includes('safe_key')) {
+                    addMessage("鍵穴に「金の鍵」を差し込んだ…。\nカチリと音がして鍵が開いた！");
+                    state.flags.doorUnlocked = true;
+                    setTimeout(() => {
+                        state.currentScene = 'ending';
+                        renderScene();
+                    }, 1000);
+                } else {
+                    addMessage("鍵がかかっている。体当たりしてもびくともしない。\n鍵穴の形は古風だ。");
+                }
+                break;
+
+            // --- Desk Actions ---
+            case 'check_drawer':
+                if (state.flags.drawerUnlocked) {
+                     addMessage("引き出しは既に開いている。もう中には何もない。");
+                } else if (state.inventory.includes('driver')) {
+                    addMessage("引き出しの取っ手が緩んでいる。\nドライバーを使ってネジを締め直した。\n引き出しが開いた！");
+                    state.flags.drawerUnlocked = true;
+                    getItem('paper_memo');
+                    addMessage("中から「謎のメモ」が出てきた。");
+                } else if (state.inventory.includes('driver_head')) {
+                    addMessage("取っ手のネジが緩くて回らない。\n「ドライバーの先端」を当ててみたが、指の力では回せない。\n持ち手（柄）があれば…。");
+                } else {
+                    addMessage("引き出しを開けようとしたが、取っ手がガタガタしてうまく力が伝わらない。\nよく見るとネジが緩んでいるようだ。\n何か道具が必要だ。");
+                }
+                break;
+            case 'check_desk_top':
+                addMessage("机の上には何もない。埃が被っている。");
+                break;
+            case 'check_desk_under':
+                if (!state.inventory.includes('driver_head') && !state.inventory.includes('driver')) {
+                    addMessage("机の下を覗き込むと、何かが落ちていた。");
+                    getItem('driver_head');
+                } else {
+                    addMessage("机の下にはもう何もない。");
+                }
+                break;
+
+            // --- Bed Actions ---
+            case 'check_pillow':
+                addMessage("枕を持ち上げてみた。…特に何もない。");
+                break;
+            case 'check_bed_under':
+                if (!state.inventory.includes('driver_handle') && !state.inventory.includes('driver')) {
+                    addMessage("ベッドの下は暗い…。手を伸ばして探る。\n硬い棒のようなものを見つけた。");
+                    getItem('driver_handle');
+                } else {
+                    addMessage("埃っぽいだけだ。");
+                }
+                break;
+
+            // --- Poster Actions ---
+            case 'examine_poster':
+                addMessage("穏やかな湖畔の絵だ。しかし、四隅が少し浮いている気がする。");
+                break;
+            case 'remove_poster':
+                if (state.flags.posterRemoved) {
+                    addMessage("ポスターはもう剥がしてある。壁の数字「7294」が見える。");
+                } else {
+                    addMessage("ポスターを思い切って剥がした！\n壁に乱暴な字で「7294」と書かれているのが見えた。");
+                    state.flags.posterRemoved = true;
+                    // 再描画してテキスト更新
+                    renderScene();
+                }
+                break;
+
+            // --- Safe Actions ---
+            case 'input_safe_code':
+                const code = prompt("4桁の数字を入力してください", "");
+                if (code === "7294") {
+                    addMessage("ピピッ…ガチャン！\n電子音がして金庫のロックが解除された！");
+                    state.flags.safeOpened = true;
+                    // ボタン状態更新のため再描画
+                    renderScene();
+                } else if (code !== null) {
+                    addMessage(`「${code}」…\nブブーッ。エラー音が鳴った。番号が違うようだ。`);
+                }
+                break;
+            case 'check_safe_content':
+                if (!state.inventory.includes('safe_key')) {
+                    addMessage("金庫の中には、古びた「金の鍵」が入っていた。");
+                    getItem('safe_key');
+                } else {
+                    addMessage("金庫の中は空っぽだ。");
+                }
+                break;
+        }
+    }
+
+    // 初期化
+    document.getElementById('reset-btn').onclick = () => location.reload();
+    
+    // ウィンドウロード時に初期化（ライブラリ読み込み待ち）
+    window.addEventListener('load', () => {
+        safeCreateIcons();
+        renderScene();
+    });
+
+    // フォールバック：ロードイベントが発火しなかった場合やすでに発火済みの場合のため即時実行も試みる
+    if (document.readyState === 'complete') {
+        safeCreateIcons();
+        renderScene();
+    }
+
+</script>
+</body>
+</html>
